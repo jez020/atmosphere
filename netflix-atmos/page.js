@@ -10,6 +10,8 @@
   const EXTRA_PROFILES = ['ddplus-2.0-dash', 'ddplus-5.1-dash', 'ddplus-5.1hq-dash', 'ddplus-atmos-dash'];
 
   const emit = (kind, msg, data) => {
+    msg = AtmosSafety.text(msg, 256);
+    data = AtmosSafety.data(data);
     // Console output only in debug mode (content.js sets data-dolby-debug).
     if (document.documentElement.dataset.dolbyDebug === 'on') console.info(TAG, msg, data === undefined ? '' : data);
     try { window.postMessage({ __dolbyAudio: true, kind, msg, data }, location.origin); } catch (e) { /* ignore */ }

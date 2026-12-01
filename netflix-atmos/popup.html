@@ -73,6 +73,10 @@
         <input type="checkbox" id="t-debug" class="switch">
       </label>
       <div class="logs" id="logs" hidden>
+        <label class="setting">
+          <span><b>Local log token</b><small>Paste the session token from the receiver</small></span>
+          <input type="password" id="logToken" maxlength="64" autocomplete="off" spellcheck="false" aria-label="Local log token" style="width: 105px">
+        </label>
         <div class="logs-head">
           <span>Logs <em id="logCount">0</em></span>
           <span><button id="copy" class="link">Copy</button><button id="clear" class="link">Clear</button></span>
@@ -82,6 +86,7 @@
       </div></div>
     </section>
   </main>
+  <script src="safety.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

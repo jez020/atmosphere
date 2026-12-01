@@ -9,6 +9,8 @@
         "https://www.netflix.com/*"
       ],
       "js": [
+        "safety.js",
+        "prime-media.js",
         "video-track.js",
         "content.js"
       ],
@@ -19,6 +21,8 @@
         "https://*.disneyplus.com/*"
       ],
       "js": [
+        "safety.js",
+        "prime-media.js",
         "video-track.js",
         "site-content.js"
       ],
@@ -29,6 +33,8 @@
         "https://www.youtube.com/*"
       ],
       "js": [
+        "safety.js",
+        "prime-media.js",
         "video-track.js",
         "site-content.js"
       ],
@@ -38,6 +44,7 @@
   "web_accessible_resources": [
     {
       "resources": [
+        "safety.js",
         "dec3.js",
         "page.js",
         "prime.mp4"
@@ -48,6 +55,7 @@
     },
     {
       "resources": [
+        "safety.js",
         "dec3.js",
         "disney-page.js",
         "prime.mp4"
@@ -58,6 +66,7 @@
     },
     {
       "resources": [
+        "safety.js",
         "dec3.js",
         "youtube-page.js",
         "prime.mp4"

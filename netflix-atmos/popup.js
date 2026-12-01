@@ -189,7 +189,11 @@ function renderStats(site, state, settings) {
 }
 
 function renderLogs(logs) {
-  lastLogs = logs || [];
+  lastLogs = Array.isArray(logs) ? logs.slice(-200).filter((l) => l && typeof l === 'object').map((l) => ({
+    t: Number.isFinite(l.t) ? l.t : Date.now(), kind: AtmosSafety.text(l.kind, 32),
+    msg: AtmosSafety.text(l.msg, 256), data: AtmosSafety.logData(l.data),
+    count: Number.isSafeInteger(l.count) && l.count > 0 ? l.count : 1,
+  })) : [];
   $('logCount').textContent = lastLogs.length;
   const ul = $('logList');
   const atBottom = ul.scrollTop + ul.clientHeight >= ul.scrollHeight - 4;
@@ -299,6 +303,22 @@ setTimeout(clearFocus, 50);
   $('s-quality').value = s.disneyQuality;
   $('s-range').value = s.disneyRange;
   $('qualityDesc').textContent = QDESC[s.disneyQuality] || '';
+  if (api) try {
+    const { logToken } = await api.storage.local.get({ logToken: '' });
+    $('logToken').value = typeof logToken === 'string' && /^[a-f0-9]{64}$/.test(logToken) ? logToken : '';
+  } catch { /* local logging is optional; keep the status popup available */ }
   refresh();
   setInterval(refresh, 1000);
 })();
+
+// Keep authentication separate from settings sent to the content scripts.
+$('logToken').addEventListener('input', () => $('logToken').setCustomValidity(''));
+$('logToken').addEventListener('change', async () => {
+  const value = $('logToken').value.trim();
+  if (value && !/^[a-f0-9]{64}$/.test(value)) {
+    $('logToken').setCustomValidity('Paste the 64-character session token printed by the receiver.');
+    $('logToken').reportValidity();
+    return;
+  }
+  if (api) await api.storage.local.set({ logToken: value });
+});

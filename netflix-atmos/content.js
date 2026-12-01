@@ -18,9 +18,15 @@ const debugConsole = (...a) => { if (settings.debug) console.info(TAG, ...a); };
 const describe = (p) => p.label + (p.dataRateKbps ? ` ${p.dataRateKbps} kbps` : '');
 const logs = [];
 const video = createVideoTracker();
+const allowLog = AtmosSafety.limiter(32);
+const allowEvent = AtmosSafety.limiter(120);
 // Repeated identical events (Netflix sends many requests) collapse into one line with a count.
 function log(kind, msg, data) {
   if (!settings.debug) return; // debug mode off: keep no logs
+  if (!allowLog()) return;
+  kind = AtmosSafety.text(kind, 32);
+  msg = AtmosSafety.text(msg, 256);
+  data = AtmosSafety.logData(data);
   const last = logs[logs.length - 1];
   if (last && last.kind === kind && last.msg === msg) {
     last.count = (last.count || 1) + 1;
@@ -48,12 +54,12 @@ function applySettingsToPage() {
 // Default synchronously so page.js never misses the first request.
 applySettingsToPage();
 const settingsReady = browser.storage.local.get(DEFAULTS).then((s) => {
-  settings = { ...DEFAULTS, ...s };
+  settings = AtmosSafety.settings(s, DEFAULTS);
   applySettingsToPage();
   if (!settings.prime) state.primed = 'off';
 }).catch(() => {});
 
-for (const file of ['dec3.js', 'page.js']) {
+for (const file of ['safety.js', 'dec3.js', 'page.js']) {
   const s = document.createElement('script');
   s.src = browser.runtime.getURL(file);
   s.async = false;
@@ -62,8 +68,10 @@ for (const file of ['dec3.js', 'page.js']) {
 }
 
 window.addEventListener('message', (e) => {
-  if (e.source !== window || !e.data || !e.data.__dolbyAudio) return;
-  const { kind, msg, data } = e.data;
+  if (e.source !== window || e.origin !== location.origin || !e.data || e.data.__dolbyAudio !== true || !allowEvent()) return;
+  const checked = AtmosSafety.event(e.data, true);
+  if (!checked) return;
+  const { kind, msg, data } = checked;
   if (kind === 'hooks') state.hooks = true;
   if (kind === 'profiles') state.requested = true;
   // A new audio stream is opening (new title or episode). Until its header is read,
@@ -100,43 +108,22 @@ window.addEventListener('message', (e) => {
 // a fresh Safari it stays "Multichannel". Playing a few seconds of a known Atmos
 // clip, almost silently, through the direct player flips Safari into Atmos mode,
 // and Netflix's playback then stays in it.
-const SOURCES = [
-  browser.runtime.getURL('prime.mp4'),
-  'https://ott.dolby.com/OnDelKits/DDP/Dolby_Digital_Plus_Online_Delivery_Kit_v1.4.1/Test_Signals/muxed_streams/DASH/OnDemand_MPD/Fragment_Audio/ChID_voices_Atmos_6ch_640kbps_ddp_joc.mp4',
-];
-const PLAY_MS = 3000;
 let priming = false;
-
-async function playClip(src) {
-  const a = new Audio();
-  a.preload = 'auto';
-  a.volume = 0.001; // near-silent; fully muted may not engage the Atmos route
-  a.src = src;
-  await a.play();
-  await new Promise((r) => setTimeout(r, PLAY_MS));
-  a.pause();
-  a.removeAttribute('src');
-  a.load();
-}
 
 async function prime(reason, force = false) {
   await settingsReady;
   if (priming || (!force && (state.primed === 'ok' || !settings.prime))) return state.primed;
   priming = true;
   let lastErr = '';
-  for (const src of SOURCES) {
-    const where = src.startsWith('https') ? 'dolby.com' : 'extension';
-    try {
-      await playClip(src);
-      state.primed = 'ok';
-      state.primeSource = where;
-      debugConsole(`Atmos priming played (${reason}) from ${where}`);
-      log('prime', `Primed Safari's Atmos mode (${reason}, ${where} clip)`);
-      break;
-    } catch (e) {
-      lastErr = `${e.name}: ${e.message}`;
-      debugConsole(`Atmos priming failed from ${where} - ${lastErr}`);
-    }
+  try {
+    const where = await AtmosPrime.play();
+    state.primed = 'ok';
+    state.primeSource = where;
+    debugConsole(`Atmos priming played (${reason}) from ${where}`);
+    log('prime', `Primed Safari's Atmos mode (${reason}, ${where} clip)`);
+  } catch (e) {
+    lastErr = AtmosSafety.text(`${e.name}: ${e.message}`, 256);
+    debugConsole(`Atmos priming failed - ${lastErr}`);
   }
   if (state.primed !== 'ok') {
     if (reason === 'page load') {
@@ -156,13 +143,14 @@ for (const ev of ['pointerdown', 'keydown'])
   window.addEventListener(ev, () => prime('click'), { capture: true });
 
 // Popup API
-browser.runtime.onMessage.addListener((m) => {
+browser.runtime.onMessage.addListener((m, sender) => {
+  if (sender.id !== browser.runtime.id || sender.url !== browser.runtime.getURL('popup.html')) return;
   if (!m || !m.dolby) return;
   if (m.dolby === 'get') return Promise.resolve({ site: 'netflix', state: { ...state, active: isPlaying(), video: video.snapshot() }, logs, settings });
   if (m.dolby === 'prime') return prime('popup', true).then((r) => ({ primed: r }));
   if (m.dolby === 'clear') { logs.length = 0; return Promise.resolve({ ok: true }); }
   if (m.dolby === 'settings') {
-    settings = { ...settings, ...m.settings };
+    settings = AtmosSafety.settings(m.settings, settings);
     applySettingsToPage();
     if (!settings.debug) logs.length = 0;
     if (!settings.prime && state.primed !== 'ok') state.primed = 'off';

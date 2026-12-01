@@ -12,13 +12,15 @@
   const d = () => document.documentElement.dataset;
   const enabled = () => d().dolbyRequest !== 'off';
   const seen = new Set();
+  const allowLog = AtmosSafety.limiter(32);
   const event = (kind, data) => {
     try { window.postMessage({ __atmosEvent: true, kind, data }, location.origin); } catch (e) { /* ignore */ }
   };
   const log = (msg, data, key) => {
-    if (d().dolbyDebug !== 'on') return;
-    if (key) { if (seen.has(key)) return; seen.add(key); }
-    const text = data === undefined ? '' : typeof data === 'string' ? data : JSON.stringify(data);
+    if (d().dolbyDebug !== 'on' || !allowLog()) return;
+    if (key) { if (seen.has(key)) return; if (seen.size >= 200) seen.clear(); seen.add(key.slice(0, 256)); }
+    msg = AtmosSafety.text(msg, 256);
+    const text = AtmosSafety.logData(data);
     console.info(`${TAG} ${msg}${text ? ' :: ' + text : ''}`);
     try { window.postMessage({ __atmosLog: true, msg, text }, location.origin); } catch (e) { /* ignore */ }
   };

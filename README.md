@@ -81,11 +81,15 @@ If you don't want to sign it, you can load it unsigned instead: turn on Safari �
 
 ## Debugging
 
-Turn on **Debug mode** in the popup, then run the local log receiver; logs land in `logs/atmosphere.log` (git-ignored). Nothing leaves your Mac, and tokens/IDs are filtered out.
+Turn on **Debug mode** in the popup, then run the optional local log receiver; logs land in `logs/atmosphere.log` (git-ignored). Paste the receiver's session token into **Stats for nerds → Debugging → Local log token**. Restarting the receiver generates a new token. Popup and console diagnostics work without a receiver or token.
 
 ```bash
 python3 tools/log-server.py
 ```
+
+The receiver accepts authenticated requests only on loopback, bounds requests and connections, and rotates its private log files at 1 MiB with three backups. Endpoint paths and raw error bodies are omitted, and nested secret fields are filtered. Review diagnostics before sharing: page-origin telemetry can never be treated as an authenticated statement from a streaming service.
+
+Media and logo downloads are checked against pinned SHA-256 hashes before installation. Priming verifies the bundled clip, falling back to a verified download from Dolby over HTTPS without credentials or a referrer. A changed or corrupted clip is rejected rather than played. Playback settings and the near-silent three-second priming behavior are otherwise unchanged.
 
 ## Caveats
 

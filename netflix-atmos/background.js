@@ -1,23 +1,37 @@
-// Debug log sink: content scripts send log lines here (only while Debug mode is on),
-// and this forwards them in batches to a log receiver on this Mac (tools/log-server.py).
-// Nothing is sent anywhere else. If the receiver isn't running, lines are dropped.
+// Forward bounded diagnostics only to an authenticated receiver on this Mac.
+importScripts('safety.js');
 const SINK = 'http://127.0.0.1:47123/log';
 let queue = [];
 let timer = null;
+let flushing = false;
+const allowLog = AtmosSafety.limiter(32);
 
 async function flush() {
   timer = null;
   const batch = queue;
   queue = [];
-  if (!batch.length) return;
+  if (!batch.length || flushing) return;
+  flushing = true;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 3000);
   try {
-    await fetch(SINK, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(batch) });
-  } catch (e) { /* receiver not running */ }
+    const { debug, logToken } = await browser.storage.local.get({ debug: false, logToken: '' });
+    if (!debug || typeof logToken !== 'string' || !/^[a-f0-9]{64}$/.test(logToken)) return;
+    await fetch(SINK, { method: 'POST', credentials: 'omit', redirect: 'error', signal: controller.signal,
+      headers: { 'Content-Type': 'application/json', 'X-Atmosphere-Token': logToken }, body: JSON.stringify(batch) });
+  } catch (e) { /* receiver stopped, unpaired, or unavailable: drop logs */ }
+  finally { clearTimeout(timeout); flushing = false; }
 }
 
-browser.runtime.onMessage.addListener((m) => {
-  if (!m || !m.atmosLog) return;
-  queue.push({ t: Date.now(), ...m.atmosLog });
-  if (queue.length > 500) queue = queue.slice(-500);
+browser.runtime.onMessage.addListener((m, sender) => {
+  if (sender.id !== browser.runtime.id || !sender.tab || !m || !m.atmosLog || !allowLog()) return;
+  const url = sender.url || '';
+  const site = /^https:\/\/www\.netflix\.com\//.test(url) ? 'netflix'
+    : /^https:\/\/([a-z0-9-]+\.)*disneyplus\.com\//.test(url) ? 'disney'
+    : /^https:\/\/www\.youtube\.com\//.test(url) ? 'youtube' : null;
+  // Eight entries fit below 128 KiB even with UTF-8/JSON escaping.
+  if (!site || queue.length >= 8) return;
+  queue.push({ t: Date.now(), site, kind: AtmosSafety.text(m.atmosLog.kind, 32),
+    msg: AtmosSafety.text(m.atmosLog.msg, 256), text: AtmosSafety.logData(m.atmosLog.text) });
   if (!timer) timer = setTimeout(flush, 400);
 });

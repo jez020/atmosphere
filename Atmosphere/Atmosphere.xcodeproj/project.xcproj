@@ -63,6 +63,8 @@
           "name": "Resources",
           "children": [
             { "path": "../../netflix-atmos/dec3.js", "target-membership": [ "Atmosphere Extension/resources" ] },
+            { "path": "../../netflix-atmos/safety.js", "target-membership": [ "Atmosphere Extension/resources" ] },
+            { "path": "../../netflix-atmos/prime-media.js", "target-membership": [ "Atmosphere Extension/resources" ] },
             { "path": "../../netflix-atmos/popup.js", "target-membership": [ "Atmosphere Extension/resources" ] },
             { "path": "../../netflix-atmos/page.js", "target-membership": [ "Atmosphere Extension/resources" ] },
             { "path": "../../netflix-atmos/images", "target-membership": [ "Atmosphere Extension/resources" ] },

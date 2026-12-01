@@ -10,8 +10,13 @@ const DEFAULTS = { requestAtmos: true, prime: true, debug: false, disneyQuality:
 // Cache settings in the page's localStorage so they're available synchronously at start.
 const CACHE_KEY = 'atmosphere-settings';
 let settings = { ...DEFAULTS };
-try { settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(CACHE_KEY) || '{}') }; } catch (e) { /* ignore */ }
-const cacheSettings = () => { try { localStorage.setItem(CACHE_KEY, JSON.stringify(settings)); } catch (e) { /* ignore */ } };
+try {
+  const cached = localStorage.getItem(CACHE_KEY);
+  if (cached && cached.length <= 512) settings = AtmosSafety.settings(JSON.parse(cached), DEFAULTS);
+} catch (e) { /* ignore */ }
+// Page storage is only a performance hint. Never trust it to enable diagnostics.
+settings.debug = false;
+const cacheSettings = () => { try { localStorage.setItem(CACHE_KEY, JSON.stringify({ ...settings, debug: false })); } catch (e) { /* ignore */ } };
 
 const state = {
   site: SITE,
@@ -25,6 +30,8 @@ const state = {
 };
 const logs = [];
 const video = createVideoTracker();
+const allowLog = AtmosSafety.limiter(32);
+const allowEvent = AtmosSafety.limiter(120);
 
 function applySettingsToPage() {
   const d = document.documentElement.dataset;
@@ -35,17 +42,21 @@ function applySettingsToPage() {
 }
 applySettingsToPage();
 const settingsReady = browser.storage.local.get(DEFAULTS).then((s) => {
-  settings = { ...DEFAULTS, ...s };
+  settings = AtmosSafety.settings(s, DEFAULTS);
   applySettingsToPage();
   cacheSettings();
   if (!settings.prime) state.primed = 'off';
   if (settings.debug) {
     console.info(`[Atmosphere/${SITE_NAME}] Diagnostics active on ${location.hostname}`);
-    log('page', 'Diagnostics active on ' + location.hostname + location.pathname);
+    log('page', 'Diagnostics active on ' + SITE_NAME);
   }
 }).catch(() => {});
-browser.storage.onChanged.addListener((changes) => {
-  for (const [k, v] of Object.entries(changes)) if (k in DEFAULTS) settings[k] = v.newValue;
+browser.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local') return;
+  const next = { ...settings };
+  for (const k of Object.keys(DEFAULTS)) if (Object.hasOwn(changes, k)) next[k] = changes[k].newValue ?? DEFAULTS[k];
+  settings = AtmosSafety.settings(next, DEFAULTS);
+  if (!settings.debug) logs.length = 0;
   applySettingsToPage();
   cacheSettings();
 });
@@ -58,7 +69,7 @@ browser.storage.onChanged.addListener((changes) => {
 const scriptPolicy = (() => {
   try { return window.trustedTypes ? trustedTypes.createPolicy('atmosphere', { createScriptURL: (u) => u, createScript: (c) => c }) : null; } catch (e) { return null; }
 })();
-const PAGE_FILES = ['dec3.js', SITE + '-page.js'];
+const PAGE_FILES = ['safety.js', 'dec3.js', SITE + '-page.js'];
 function injectSrc() {
   for (const file of PAGE_FILES) {
     try {
@@ -105,6 +116,10 @@ if (SITE === 'youtube') injectInline(); else injectSrc();
 // Logs: kept only in Debug mode, shown in the popup and forwarded to the local log sink.
 function log(kind, msg, text) {
   if (!settings.debug) return;
+  if (!allowLog()) return;
+  kind = AtmosSafety.text(kind, 32);
+  msg = AtmosSafety.text(msg, 256);
+  text = AtmosSafety.logData(text);
   const last = logs[logs.length - 1];
   if (last && last.kind === kind && last.msg === msg) { last.count = (last.count || 1) + 1; last.t = Date.now(); return; }
   logs.push({ t: Date.now(), kind, msg, data: text || null, count: 1 });
@@ -115,10 +130,12 @@ function log(kind, msg, text) {
 const describe = (p) => (p.label || '') + (p.dataRateKbps ? ` ${p.dataRateKbps} kbps` : '');
 
 window.addEventListener('message', (e) => {
-  if (e.source !== window || !e.data) return;
-  if (e.data.__atmosLog) log('page', String(e.data.msg || ''), e.data.text ? String(e.data.text) : '');
-  if (!e.data.__atmosEvent) return;
-  const { kind, data } = e.data;
+  if (e.source !== window || e.origin !== location.origin || !e.data || !allowEvent()) return;
+  if (e.data.__atmosLog === true) log('page', e.data.msg, typeof e.data.text === 'string' ? e.data.text : '');
+  if (e.data.__atmosEvent !== true) return;
+  const checked = AtmosSafety.event(e.data);
+  if (!checked) return;
+  const { kind, data } = checked;
   state.hooks = true;
   if (kind === 'requested') state.requested = true;
   if (kind === 'quality') state.qualityFloor = data;
@@ -142,32 +159,19 @@ function isPlaying() {
 // Atmos priming (WebKit bug 331672): Disney+ and YouTube play through MSE, which Safari renders as
 // Multichannel unless an Atmos file has played via a plain media element first. Safari
 // keeps the mode an audio stream started in, so this must run before playback starts.
-const SOURCES = [
-  browser.runtime.getURL('prime.mp4'),
-  'https://ott.dolby.com/OnDelKits/DDP/Dolby_Digital_Plus_Online_Delivery_Kit_v1.4.1/Test_Signals/muxed_streams/DASH/OnDemand_MPD/Fragment_Audio/ChID_voices_Atmos_6ch_640kbps_ddp_joc.mp4',
-];
 let priming = false;
 async function primeAtmos(reason, force = false) {
   await settingsReady;
   if (priming || (!force && (state.primed === 'ok' || !settings.prime))) return state.primed;
   priming = true;
   let lastErr = '';
-  for (const src of SOURCES) {
-    const where = src.startsWith('https') ? 'dolby.com' : 'extension';
-    try {
-      const a = new Audio();
-      a.volume = 0.001; // near-silent; fully muted may not engage the Atmos route
-      a.src = src;
-      await a.play();
-      await new Promise((r) => setTimeout(r, 3000));
-      a.pause(); a.removeAttribute('src'); a.load();
-      state.primed = 'ok';
-      state.primeSource = where;
-      log('prime', `Primed Safari's Atmos mode (${reason}, ${where} clip)`);
-      break;
-    } catch (e) {
-      lastErr = `${e.name}: ${e.message}`;
-    }
+  try {
+    const where = await AtmosPrime.play();
+    state.primed = 'ok';
+    state.primeSource = where;
+    log('prime', `Primed Safari's Atmos mode (${reason}, ${where} clip)`);
+  } catch (e) {
+    lastErr = AtmosSafety.text(`${e.name}: ${e.message}`, 256);
   }
   if (state.primed !== 'ok' && !/^page /.test(reason)) {
     state.primed = 'failed';
@@ -181,13 +185,14 @@ window.addEventListener('DOMContentLoaded', () => primeAtmos('page load'), { onc
 for (const ev of ['pointerdown', 'keydown']) window.addEventListener(ev, () => primeAtmos('click'), { capture: true });
 
 // Popup API
-browser.runtime.onMessage.addListener((m) => {
+browser.runtime.onMessage.addListener((m, sender) => {
+  if (sender.id !== browser.runtime.id || sender.url !== browser.runtime.getURL('popup.html')) return;
   if (!m || !m.dolby) return;
   if (m.dolby === 'get') return Promise.resolve({ site: SITE, state: { ...state, active: isPlaying(), video: video.snapshot() }, logs, settings });
   if (m.dolby === 'prime') return primeAtmos('popup', true).then((r) => ({ primed: r }));
   if (m.dolby === 'clear') { logs.length = 0; return Promise.resolve({ ok: true }); }
   if (m.dolby === 'settings') {
-    settings = { ...settings, ...m.settings };
+    settings = AtmosSafety.settings(m.settings, settings);
     applySettingsToPage();
     cacheSettings();
     if (!settings.debug) logs.length = 0;

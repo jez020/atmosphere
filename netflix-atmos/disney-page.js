@@ -10,15 +10,17 @@
   const TAG = '[Atmosphere/Disney+]';
   const on = () => document.documentElement.dataset.dolbyDebug === 'on';
   const seen = new Set();
+  const allowLog = AtmosSafety.limiter(32);
   // Structured status for the popup (always sent; not gated on Debug mode).
   const event = (kind, data) => {
     try { window.postMessage({ __atmosEvent: true, kind, data }, location.origin); } catch (e) { /* ignore */ }
   };
   const log = (msg, data, key) => {
-    if (!on()) return;
-    if (key) { if (seen.has(key)) return; seen.add(key); }
+    if (!on() || !allowLog()) return;
+    if (key) { if (seen.has(key)) return; if (seen.size >= 200) seen.clear(); seen.add(key.slice(0, 256)); }
     // Plain text so it survives copy/paste from the console.
-    const text = data === undefined ? '' : typeof data === 'string' ? data : JSON.stringify(data);
+    msg = AtmosSafety.text(msg, 256);
+    const text = AtmosSafety.logData(data);
     console.info(`${TAG} ${msg}${text ? ' :: ' + text : ''}`);
     try { window.postMessage({ __atmosLog: true, msg, text }, location.origin); } catch (e) { /* ignore */ }
   };
@@ -39,23 +41,26 @@
     if (!audio.length && !codecs.length) return;
     const atmos = audio.some((a) => /JOC/i.test(a.channels || '')) || codecs.some((c) => /ec\+3/.test(c));
     log(atmos ? 'Playlist INCLUDES Atmos (JOC) audio' : 'Playlist has no Atmos audio',
-      { url: String(url).split('?')[0].slice(-60), audioCodecs: codecs.join(', '),
+      { audioCodecs: codecs.join(', '),
         audioRenditions: audio.map((a) => `${a.group} | ${a.lang || '-'} | ${a.name || '-'} | channels=${a.channels || '?'}`).join('\n') },
-      'pl:' + String(url).split('?')[0]);
+      'pl:' + atmos + ':' + codecs.join(','));
   }
 
   // --- Playback API: log only audio/video capability fields (no tokens, IDs or keys) ---
   const INTEREST = /audio|atmos|dolby|channel|codec|video|resolution|range|hdr|scenario|quality|capabilit|bitrate|stereo|surround|5\.1|eac|ec-?3|preferences?/i;
-  const SECRET = /token|auth|session|cookie|password|secret|signature|license|cert|key|account|profile|device|user|email|^id$|Id$|_id$/i;
-  function pickFields(obj, path = '', out = {}, depth = 0) {
+  const SECRET = /token|auth|session|cookie|password|secret|signature|license|cert|key|account|profile|device|user|email|url|uri|^id$|Id$|_id$/i;
+  function pickFields(obj, path = '', out = Object.create(null), depth = 0) {
     if (!obj || typeof obj !== 'object' || depth > 7 || Object.keys(out).length > 200) return out;
     for (const [k, v] of Object.entries(obj)) {
-      if (SECRET.test(k)) continue;
+      if (SECRET.test(k) || k.length > 64 || ['__proto__', 'constructor', 'prototype'].includes(k)) continue;
       const p = path ? path + '.' + k : k;
       if (v && typeof v === 'object' && !Array.isArray(v)) pickFields(v, p, out, depth + 1);
-      else if (Array.isArray(v) && v.length && typeof v[0] === 'object') v.slice(0, 16).forEach((x, i) => pickFields(x, p + '[' + i + ']', out, depth + 1));
-      else if (INTEREST.test(p) && (v === null || ['string', 'number', 'boolean'].includes(typeof v) || Array.isArray(v))) {
-        const val = Array.isArray(v) ? v.slice(0, 20) : v;
+      else if (Array.isArray(v)) v.slice(0, 16).forEach((x, i) => {
+        if (x && typeof x === 'object') pickFields(x, p + '[' + i + ']', out, depth + 1);
+        else if (INTEREST.test(p) && (x === null || ['string', 'number', 'boolean'].includes(typeof x))) out[p + '[' + i + ']'] = AtmosSafety.data(x);
+      });
+      else if (INTEREST.test(p) && (v === null || ['string', 'number', 'boolean'].includes(typeof v))) {
+        const val = AtmosSafety.data(v);
         if (typeof val !== 'string' || val.length < 200) out[p] = val;
       }
     }
@@ -66,16 +71,14 @@
   function logApi(dir, url, json) {
     const fields = pickFields(json);
     if (!Object.keys(fields).length) return;
-    const path = String(url).split('?')[0].replace(/^https?:\/\/[^/]+/, '');
+    const path = /\/playback\//.test(String(url)) ? '/playback/[omitted]' : '[endpoint omitted]';
     log(`API ${dir}: ${path}`, JSON.stringify(fields, null, 1), 'api:' + dir + path + Object.keys(fields).join());
   }
-  // Every POST endpoint once: host + path only (no query string), plus the body's top-level keys.
+  // Report POST activity without collecting endpoint paths or body keys.
   function logEndpoint(kind, url, body) {
     const u = new URL(String(url), location.href);
     if (/datadog|sentry|analytics|telemetry|braze|segment|google|doubleclick|log/i.test(u.hostname + u.pathname)) return;
-    let keys = '';
-    try { if (typeof body === 'string' && body.trim().startsWith('{')) keys = Object.keys(JSON.parse(body)).filter((k) => !SECRET.test(k)).join(','); } catch (e) { /* ignore */ }
-    log(`${kind} ${u.hostname}${u.pathname}`, keys ? 'body keys: ' + keys : undefined, 'ep:' + u.hostname + u.pathname);
+    log(kind + ' [endpoint omitted]', undefined, 'ep:' + kind);
   }
 
   // --- Experimental: ask Disney+'s playback API for Dolby audio and Atmos ---
@@ -120,9 +123,9 @@
       return body;
     }
   }
-  function logPlaybackStatus(url, status, text) {
+  function logPlaybackStatus(url, status) {
     if (!/\/playback\/[^/?]+/.test(String(url))) return;
-    if (status >= 400) log(`Playback request FAILED (HTTP ${status})`, String(text || '').slice(0, 400));
+    if (status >= 400) log(`Playback request FAILED (HTTP ${status})`, 'Response body omitted');
     else log(`Playback request OK (HTTP ${status})`);
   }
 
@@ -206,7 +209,7 @@
         logApi('request', url0, JSON.parse(init.body));
     } catch (e) { /* ignore */ }
     const res = await origFetch.call(this, input, init);
-    try { if (/\/playback\/[^/?]+/.test(String(url0))) res.clone().text().then((t) => logPlaybackStatus(url0, res.status, t)).catch(() => {}); } catch (e) { /* ignore */ }
+    try { logPlaybackStatus(url0, res.status); } catch (e) { /* ignore */ }
     try {
       if (isPlaybackUrl(url0) && /json/i.test(res.headers.get('content-type') || ''))
         res.clone().json().then((j) => logApi('response', url0, j)).catch(() => {});
@@ -238,7 +241,7 @@
     if (/post/i.test(this.__atmosMethod || '') && typeof args[0] === 'string') {
       args[0] = patchPlaybackBody(this.__atmosUrl, args[0]);
       if (/\/playback\/[^/?]+/.test(String(this.__atmosUrl)))
-        this.addEventListener('loadend', () => { try { logPlaybackStatus(this.__atmosUrl, this.status, this.responseType && this.responseType !== 'text' ? '' : this.responseText); } catch (e) { /* ignore */ } });
+        this.addEventListener('loadend', () => { try { logPlaybackStatus(this.__atmosUrl, this.status); } catch (e) { /* ignore */ } });
     }
     try {
       if (isPlaybackUrl(String(this.__atmosUrl)) && typeof args[0] === 'string' && args[0].trim().startsWith('{')) {
@@ -369,7 +372,7 @@
       const src = v.currentSrc || v.src || '';
       if (!src || v.paused) continue;
       const kind = src.startsWith('blob:') ? 'MSE (blob: URL)' : /m3u8/i.test(src) ? "Safari's native HLS player" : 'direct URL';
-      log('Video element playing via ' + kind, src.startsWith('blob:') ? undefined : src.split('?')[0], 'src:' + kind);
+      log('Video element playing via ' + kind, undefined, 'src:' + kind);
       const size = `${v.videoWidth}x${v.videoHeight}`;
       if (v.videoWidth && size !== v.__atmosSize) {
         v.__atmosSize = size;
